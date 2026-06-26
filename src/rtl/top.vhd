@@ -1,10 +1,17 @@
 LIBRARY IEEE;
 USE IEEE.STD_LOGIC_1164.ALL;
+USE IEEE.NUMERIC_STD.ALL;
 
 ENTITY top IS
     PORT (
-        clk : IN STD_LOGIC;
-        tx  : OUT STD_LOGIC
+        clk    : IN STD_LOGIC;                       -- 100 MHz board clock
+        reset  : IN STD_LOGIC;                       
+        tx     : OUT STD_LOGIC;                       
+        h_sync : OUT STD_LOGIC;
+        v_sync : OUT STD_LOGIC;
+        vga_r  : OUT STD_LOGIC_VECTOR(3 DOWNTO 0);
+        vga_g  : OUT STD_LOGIC_VECTOR(3 DOWNTO 0);
+        vga_b  : OUT STD_LOGIC_VECTOR(3 DOWNTO 0)
     );
 END top;
 
@@ -16,59 +23,9 @@ ARCHITECTURE Behavioral OF top IS
             clk_out2 : OUT STD_LOGIC
         );
     END COMPONENT;
-    COMPONENT core IS
-        PORT (
-            reset : IN STD_LOGIC;
-            clk   : IN STD_LOGIC;
-            clki  : IN STD_LOGIC;
-
-            instr      : IN STD_LOGIC_VECTOR(31 DOWNTO 0);
-            instr_addr : OUT STD_LOGIC_VECTOR(31 DOWNTO 0);
-
-            mem_data_in  : IN STD_LOGIC_VECTOR(31 DOWNTO 0);
-            byte_enable  : OUT STD_LOGIC_VECTOR(3 DOWNTO 0);
-            mem_data_out : OUT STD_LOGIC_VECTOR(31 DOWNTO 0);
-            mem_addr     : OUT STD_LOGIC_VECTOR(31 DOWNTO 0)
-        );
-    END COMPONENT;
-    COMPONENT instr_rom IS
-        PORT (
-            addr : IN STD_LOGIC_VECTOR (31 DOWNTO 0);
-            rd   : OUT STD_LOGIC_VECTOR (31 DOWNTO 0)
-        );
-    END COMPONENT;
-    COMPONENT decoder IS
-        PORT (
-            addr    : IN STD_LOGIC_VECTOR(31 DOWNTO 0);
-            mem_we  : OUT STD_LOGIC;
-            uart_we : OUT STD_LOGIC;
-            led_we  : OUT STD_LOGIC
-        );
-    END COMPONENT;
-    COMPONENT ram IS
-        PORT (
-            clk         : IN STD_LOGIC;
-            addr        : IN STD_LOGIC_VECTOR(31 DOWNTO 0);
-            din         : IN STD_LOGIC_VECTOR(31 DOWNTO 0);
-            dout        : OUT STD_LOGIC_VECTOR(31 DOWNTO 0);
-            we          : IN STD_LOGIC;
-            byte_enable : IN STD_LOGIC_VECTOR(3 DOWNTO 0)
-        );
-    END COMPONENT;
-    COMPONENT uart IS
-        PORT (
-            we          : IN STD_LOGIC;
-            byte_enable : IN STD_LOGIC_VECTOR(3 DOWNTO 0);
-            clk         : IN STD_LOGIC;
-            addr        : IN STD_LOGIC_VECTOR(31 DOWNTO 0);
-            data_in     : IN STD_LOGIC_VECTOR(31 DOWNTO 0);
-            tx          : OUT STD_LOGIC
-        );
-    END COMPONENT;
 
     SIGNAL core_clk  : STD_LOGIC;
     SIGNAL core_clki : STD_LOGIC;
-    SIGNAL reset     : STD_LOGIC;
 
     SIGNAL instr      : STD_LOGIC_VECTOR(31 DOWNTO 0);
     SIGNAL instr_addr : STD_LOGIC_VECTOR(31 DOWNTO 0);
@@ -82,13 +39,32 @@ ARCHITECTURE Behavioral OF top IS
     SIGNAL mem_data_out : STD_LOGIC_VECTOR(31 DOWNTO 0);
     SIGNAL mem_addr     : STD_LOGIC_VECTOR(31 DOWNTO 0);
 
+    CONSTANT COLUMNS : INTEGER := 80;                 -- 640 / 8 characters per row
+
+    SIGNAL video_on  : STD_LOGIC;
+    SIGNAL x_coord   : STD_LOGIC_VECTOR(9 DOWNTO 0);
+    SIGNAL y_coord   : STD_LOGIC_VECTOR(9 DOWNTO 0);
+
+    SIGNAL cell_addr : STD_LOGIC_VECTOR(12 DOWNTO 0); -- text cell -> RAM byte address
+    SIGNAL vga_char  : STD_LOGIC_VECTOR(7 DOWNTO 0);  -- asynchronous byte out of the RAM
+    SIGNAL char_code : STD_LOGIC_VECTOR(7 DOWNTO 0);  -- registered into the pixel domain
+
+    SIGNAL font_col    : STD_LOGIC_VECTOR(2 DOWNTO 0); -- temp
+    SIGNAL font_column : STD_LOGIC_VECTOR(2 DOWNTO 0);
+    SIGNAL col_data    : STD_LOGIC_VECTOR(7 DOWNTO 0);
+
+    SIGNAL row_d1, row    : STD_LOGIC_VECTOR(2 DOWNTO 0);
+    SIGNAL video_on_d1, video_on_d2 : STD_LOGIC; -- temp
+    SIGNAL pixel          : STD_LOGIC;
 BEGIN
+
     clk_wiz_0_inst : clk_wiz_0
     PORT MAP(
         clk_in1  => clk,
         clk_out1 => core_clk,
         clk_out2 => core_clki
     );
+
     core_comp : ENTITY work.core
         PORT MAP(
             reset        => reset,
@@ -115,6 +91,7 @@ BEGIN
             uart_we => uart_we,
             led_we  => led_we
         );
+
     ram_comp : ENTITY work.ram
         PORT MAP(
             clk         => core_clk,
@@ -122,15 +99,57 @@ BEGIN
             byte_enable => byte_enable,
             addr        => mem_addr,
             din         => mem_data_out,
-            dout        => mem_data_in
+            dout        => mem_data_in,
+            vga_addr    => cell_addr,
+            vga_dout    => vga_char
         );
-    uart_comp : uart
-    PORT MAP(
-        we          => uart_we,
-        byte_enable => byte_enable,
-        clk         => core_clk,
-        addr        => mem_addr,
-        data_in     => mem_data_out,
-        tx          => tx
-    );
+
+
+    -- reads characters 
+    vga_sync_comp : ENTITY work.vga_sync
+        PORT MAP(
+            clk      => clk,
+            reset    => reset,
+            h_sync   => h_sync,
+            v_sync   => v_sync,
+            video_on => video_on,
+            x_coord  => x_coord,
+            y_coord  => y_coord
+        );
+
+    -- pixel -> RAM byte :  cell = (y/8)*80 + (x/8)
+    cell_addr <= STD_LOGIC_VECTOR(resize(
+                     unsigned(y_coord(9 DOWNTO 3)) * COLUMNS
+                   + unsigned(x_coord(9 DOWNTO 3)), 13));
+    font_col  <= x_coord(2 DOWNTO 0);
+
+    PROCESS (clk)
+    BEGIN
+        IF rising_edge(clk) THEN
+            char_code   <= vga_char;          -- sample the RAM byte into the pixel domain
+            font_column <= font_col;          -- align column with char_code
+            row_d1      <= y_coord(2 DOWNTO 0);
+            row         <= row_d1;            -- align row with col_data
+            video_on_d1 <= video_on;
+            video_on_d2 <= video_on_d1;
+        END IF;
+    END PROCESS;
+
+    font_rom_comp : ENTITY work.font_rom
+        PORT MAP(
+            clk       => clk,
+            char_code => char_code,
+            col       => font_column,
+            col_data  => col_data
+        );
+
+    pixel <= col_data(to_integer(unsigned(row))) AND video_on_d2;
+
+    vga_r <= (OTHERS => pixel);
+    vga_g <= (OTHERS => pixel);
+    vga_b <= (OTHERS => pixel);
+
+    -- UART left disconnected for now
+    tx <= '1';
+
 END Behavioral;

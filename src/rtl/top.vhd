@@ -31,6 +31,7 @@ ARCHITECTURE Behavioral OF top IS
     SIGNAL instr_addr : STD_LOGIC_VECTOR(31 DOWNTO 0);
 
     SIGNAL mem_we      : STD_LOGIC;
+    SIGNAL vram_we     : STD_LOGIC;
     SIGNAL uart_we     : STD_LOGIC;
     SIGNAL led_we      : STD_LOGIC;
     SIGNAL byte_enable : STD_LOGIC_VECTOR(3 DOWNTO 0);
@@ -88,6 +89,7 @@ BEGIN
         PORT MAP(
             addr    => mem_addr,
             mem_we  => mem_we,
+            vram_we => vram_we,
             uart_we => uart_we,
             led_we  => led_we
         );
@@ -99,9 +101,18 @@ BEGIN
             byte_enable => byte_enable,
             addr        => mem_addr,
             din         => mem_data_out,
-            dout        => mem_data_in,
-            vga_addr    => cell_addr,
-            vga_dout    => vga_char
+            dout        => mem_data_in
+        );
+
+    -- framebuffer CPU -> ASCII cells
+    text_ram_comp : ENTITY work.text_ram
+        PORT MAP(
+            clk        => core_clk,
+            we         => vram_we,
+            write_addr => mem_addr(12 DOWNTO 0),
+            din        => mem_data_out(7 DOWNTO 0),
+            read_addr  => cell_addr,
+            dout       => vga_char
         );
 
 

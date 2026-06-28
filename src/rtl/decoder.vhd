@@ -6,14 +6,12 @@ ENTITY decoder IS -- entscheidet, wohin die daten geschickt werden in abhänägi
     PORT (
         addr    : IN STD_LOGIC_VECTOR(31 DOWNTO 0);
         mem_we  : OUT STD_LOGIC;
-        vram_we : OUT STD_LOGIC;
         uart_we : OUT STD_LOGIC;
         led_we  : OUT STD_LOGIC
     );
 END ENTITY decoder;
 
 ARCHITECTURE rtl OF decoder IS
-    CONSTANT vram_addr : UNSIGNED(31 DOWNTO 0) := x"01000000"; -- framebuffer 
     CONSTANT led_addr  : UNSIGNED(31 DOWNTO 0) := x"02000000";
     CONSTANT uart_addr : UNSIGNED(31 DOWNTO 0) := x"02000004";
 BEGIN
@@ -23,14 +21,11 @@ BEGIN
         a := UNSIGNED(addr);
 
         mem_we  <= '0';
-        vram_we <= '0';
         led_we  <= '0';
         uart_we <= '0';
 
-        IF a < vram_addr THEN
+        IF a < led_addr THEN
             mem_we <= '1';
-        ELSIF a < led_addr THEN
-            vram_we <= '1';
         ELSIF a < uart_addr THEN
             led_we  <= '1';
         ELSIF a <= uart_addr + 4 THEN
